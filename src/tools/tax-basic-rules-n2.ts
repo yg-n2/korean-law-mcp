@@ -2,17 +2,21 @@
  * N2 패치 #13 — 국세 기본통칙 조회 (search_decisions / get_decision_text 의 domain="tax_rule")
  *
  * 법제처 API 에는 기본통칙이 없다. 국세법령정보시스템(taxlaw.nts.go.kr)의 기본통칙 화면이 쓰는 공개 요청을 그대로 쓴다.
- * 세목 하나를 한 번에 전부 주므로 받아 둔 뒤 안에서 찾는다(하루 기억). 세법집행기준은 PDF 로만 제공돼 다루지 않는다.
+ * 세목 하나를 한 번에 전부 주므로 받아 둔 뒤 안에서 찾는다(하루 기억).
+ * 세법집행기준은 PDF 로만 제공돼 `tax-practice-standards-n2.ts` 가 글자를 뽑아 온다.
  */
 import type { LawApiClient } from "../lib/api-client.js"
 import { fetchWithRetry } from "../lib/fetch-with-retry.js"
 import { getExternalHttpsProxyConfig, requestExternalHttps } from "../lib/external-https-proxy.js"
+import { rethrowIfFatal } from "../lib/fatal-errors.js"
 import { formatToolError, notFoundResponse } from "../lib/errors.js"
 import { truncateResponse } from "../lib/schemas.js"
+import { BOOKS, loadStandards, type StandardsBook } from "./tax-practice-standards-n2.js"
 
 type Reply = { content: Array<{ type: string; text: string }>; isError?: boolean }
 
-export interface BasicRule { law: string; year: string; no: string; title: string; text: string }
+export interface BasicRule { kind: Kind; law: string; year: string; no: string; title: string; text: string }
+type Kind = "기본통칙" | "집행기준"
 
 /** 세목 → 국세법령정보시스템 법령 번호 (기본통칙 목록 화면, 2026-12-22 확인) */
 const LAWS: Record<string, string> = {
@@ -57,7 +61,7 @@ export function normalizeRuleNo(s: string): string {
   return s.replace(/\s+/g, "").replace(/\.{2,}|…|‥|⋯|···/g, "…")
 }
 
-async function action(actionId: string, param: Record<string, string>): Promise<any> {
+export async function action(actionId: string, param: Record<string, string>, listKey = "bscExrDVOList"): Promise<any[]> {
   const init = {
     method: "POST",
     headers: {
@@ -77,8 +81,8 @@ async function action(actionId: string, param: Record<string, string>): Promise<
     if (!r.ok) throw new Error(`국세법령정보시스템 응답 오류 HTTP ${r.status}`)
     raw = await r.text()
   }
-  const list = JSON.parse(raw)?.data?.[actionId]?.bscExrDVOList
-  if (!Array.isArray(list)) throw new Error("국세법령정보시스템 기본통칙 응답 형식이 바뀌었습니다")
+  const list = JSON.parse(raw)?.data?.[actionId]?.[listKey]
+  if (!Array.isArray(list)) throw new Error("국세법령정보시스템 응답 형식이 바뀌었습니다")
   return list
 }
 
@@ -87,7 +91,7 @@ export function parseRules(law: string, list: any[]): BasicRule[] {
   for (const x of list) {
     const m = /^(\S+)\s*【\s*(.*?)\s*】/.exec(plain(x?.ntstTextNm).replace(/\n/g, " "))
     const text = plain(x?.ntstTextCntn)
-    if (m && text) out.push({ law, year: String(x.rgtYr ?? ""), no: normalizeRuleNo(m[1]), title: m[2], text })
+    if (m && text) out.push({ kind: "기본통칙", law, year: String(x.rgtYr ?? ""), no: normalizeRuleNo(m[1]), title: m[2], text })
   }
   return out
 }
@@ -110,27 +114,47 @@ function lawOf(text: string): string | undefined {
   return ALIASES.find(([re]) => re.test(text))?.[1]
 }
 
-const NOTE = "※ 기본통칙은 국세청의 세법 해석 기준이며 법령이 아닙니다(법원을 구속하지 않음). 인용할 때 근거 조문을 함께 확인하세요."
-const format = (r: BasicRule) => `[${r.law} 기본통칙 ${r.no}] ${r.title} (${r.year}년판)\n  id: ${r.law}|${r.no}\n${r.text}`
+/** 세목을 가리키는 말 → 집행기준 책. 소득세는 종합소득세·양도소득세 두 권이다 */
+function booksOf(text: string, law: string | undefined): StandardsBook[] {
+  if (/양도/.test(text)) return BOOKS.filter(b => b.name === "양도소득세")
+  if (/종합부동산세|종부세/.test(text)) return BOOKS.filter(b => b.name === "종합부동산세")
+  if (/증권거래세/.test(text)) return BOOKS.filter(b => b.name === "증권거래세")
+  return law ? BOOKS.filter(b => b.law === law) : []
+}
+
+const NOTE = "※ 기본통칙·집행기준은 국세청의 세법 해석 기준이며 법령이 아닙니다(법원을 구속하지 않음). 인용할 때 근거 조문을 함께 확인하세요."
+const PDF_NOTE = "※ 집행기준은 PDF에서 뽑은 글이라 표의 칸이 섞여 보일 수 있습니다. 표의 금액·요건은 근거 조문이나 원문으로 확인하세요."
+const format = (r: BasicRule) => `[${r.law} ${r.kind} ${r.no}] ${r.title} (${r.year}년판)\n  id: ${r.law}|${r.kind}|${r.no}\n${r.text}`
+
+/** 세목 이름·자료 이름은 검색 범위로만 쓰고 낱말에서 뺀다 */
+const SCOPE_WORD = /^(기본통칙|통칙|집행기준|세법집행기준|법인세|소득세|종합소득세|양도소득세|부가세|부가가치세|상증세|상속세|증여세|조특법|종부세|종합부동산세|증권거래세)$/
 
 export async function searchBasicRules(_api: LawApiClient, args: any): Promise<Reply> {
   try {
     const query = String(args.query ?? "").trim()
     if (!query) return notFoundResponse("검색어가 필요합니다", ["예: query='노동조합', options={law:'법인세법'}"])
-    const named = args.law !== undefined ? lawOf(String(args.law)) : lawOf(query)
-    if (args.law !== undefined && !named) {
-      return notFoundResponse(`기본통칙이 있는 세목이 아닙니다: ${args.law}`, [`가능한 세목: ${Object.keys(LAWS).join(", ")}`])
+    const scope = args.law !== undefined ? String(args.law) : query
+    const named = lawOf(scope)
+    const books = booksOf(scope, named)
+    if (args.law !== undefined && !named && books.length === 0) {
+      return notFoundResponse(`기본통칙·집행기준이 있는 세목이 아닙니다: ${args.law}`,
+        [`가능한 세목: ${[...new Set([...Object.keys(LAWS), ...BOOKS.map(b => b.law)])].join(", ")}`])
     }
-    const laws = named ? [named] : DEFAULT_LAWS
-    // 세목 이름은 검색 범위로만 쓰고 낱말에서는 뺀다
-    const words = query.split(/\s+/).filter(w => w && !/^(기본통칙|통칙)$/.test(w) && !LAWS[w] && !/^(법인세|소득세|부가세|부가가치세|상증세|조특법)$/.test(w))
+    const words = query.split(/\s+/).filter(w => w && !SCOPE_WORD.test(w) && !LAWS[w])
+    if (words.length === 0) return notFoundResponse("세목 이름 말고 찾을 낱말이 필요합니다", ["예: '노동조합', '회비', '접대비'"])
+
     const failed: string[] = []
     const rules: BasicRule[] = []
-    for (const law of laws) {
-      try { rules.push(...await load(law)) } catch (e) { failed.push(`${law}(${(e as Error).message})`) }
+    const covered: string[] = []
+    const take = async (label: string, get: () => Promise<BasicRule[]>): Promise<void> => {
+      try { rules.push(...await get()); covered.push(label) }
+      catch (e) { rethrowIfFatal(e); failed.push(`${label}(${(e as Error).message})`) }
     }
-    if (rules.length === 0) throw new Error(`기본통칙을 받지 못했습니다: ${failed.join(", ")}`)
-    if (words.length === 0) return notFoundResponse("세목 이름 말고 찾을 낱말이 필요합니다", ["예: '노동조합', '회비', '접대비'"])
+    const laws = named ? [named] : books.length > 0 ? [] : DEFAULT_LAWS
+    for (const law of laws) await take(`${law} 기본통칙`, () => load(law))
+    for (const b of books) await take(`${b.name} 집행기준`, () => loadStandards(b))
+    if (rules.length === 0) throw new Error(`자료를 받지 못했습니다: ${failed.join(", ")}`)
+
     const no = normalizeRuleNo(words.join(""))
     let hits = rules.filter(r => r.no === no)
     let loose = false
@@ -145,30 +169,45 @@ export async function searchBasicRules(_api: LawApiClient, args: any): Promise<R
       loose = best > 0 && best < words.length
       hits = scored.filter(x => x.any === best).sort((a, b) => b.inTitle - a.inTitle).map(x => x.r)
     }
-    const warn = failed.length > 0 ? `\n⚠ 받지 못한 세목(결과에 빠져 있음): ${failed.join(", ")}` : ""
-    const range = `${laws.filter(l => !failed.some(f => f.startsWith(`${l}(`))).join("·")} 기본통칙`
+    const warn = failed.length > 0 ? `\n⚠ 받지 못한 자료(결과에 빠져 있음): ${failed.join(", ")}` : ""
+    const more = books.length === 0 ? "\nℹ 세법집행기준은 options.law 로 세목을 정하면 함께 찾습니다." : ""
     if (hits.length === 0) {
-      return notFoundResponse(`'${query}' — ${range}에서 찾지 못했습니다${warn}`, ["낱말을 줄이거나 조문의 말로 바꿔 다시 찾기", "세법집행기준은 이 도구에 없음(국세법령정보시스템에서 PDF로 확인)"])
+      return notFoundResponse(`'${query}' — ${covered.join("·")}에서 찾지 못했습니다${warn}${more}`, ["낱말을 줄이거나 조문의 말로 바꿔 다시 찾기"])
     }
-    const size = Math.min(Number(args.display ?? 20), 20)
-    const page = Math.max(1, Number(args.page ?? 1))
+    const size = Math.max(1, Math.min(Number(args.display ?? 10) || 10, 10))
+    const page = Math.max(1, Number(args.page ?? 1) || 1)
     const shown = hits.slice((page - 1) * size, page * size)
-    const head = `국세 기본통칙 검색 결과 (${range}, 총 ${hits.length}건, ${page}페이지)${loose ? " — 모든 낱말이 든 통칙이 없어 일부 낱말만 맞는 결과" : ""}:${warn}\n${NOTE}\n\n`
-    return { content: [{ type: "text", text: truncateResponse(head + shown.map(format).join("\n\n")) }] }
+    const rest = hits.length > page * size ? ` — page=${page + 1}에 이어짐` : ""
+    const head = `국세 기본통칙·집행기준 검색 결과 (${covered.join("·")}, 총 ${hits.length}건, ${page}페이지${rest})` +
+      `${loose ? " — 모든 낱말이 든 항목이 없어 일부 낱말만 맞는 결과" : ""}:${warn}${more}\n${NOTE}${shown.some(r => r.kind === "집행기준") ? `\n${PDF_NOTE}` : ""}\n\n`
+    return { content: [{ type: "text", text: truncateResponse(head + shown.map(r => format(clip(r))).join("\n\n")) }] }
   } catch (error) {
     return formatToolError(error, "search_decisions[tax_rule]")
   }
 }
 
+/** 목록에서는 긴 본문을 줄이고 전문은 id 로 받게 한다 */
+const CLIP = 700
+function clip(r: BasicRule): BasicRule {
+  return r.text.length <= CLIP ? r : { ...r, text: `${r.text.slice(0, CLIP)}…\n(전문 ${r.text.length}자 — get_decision_text 에 위 id)` }
+}
+
 export async function getBasicRuleText(_api: LawApiClient, args: any): Promise<Reply> {
   try {
-    const m = /^(.+?)\s*(?:기본통칙)?\s*[|\s]\s*(\d[\d\-–.…‥⋯·\s]*)$/.exec(String(args.id ?? "").trim())
-    const law = m ? lawOf(m[1]) : undefined
-    if (!m || !law) return notFoundResponse("id 형식은 '법인세법|19-19…41'입니다 — search_decisions(domain='tax_rule') 결과의 id를 넣으세요")
-    const no = normalizeRuleNo(m[2])
-    const rule = (await load(law)).filter(r => r.no === no)
-    if (rule.length === 0) return notFoundResponse(`${law} 기본통칙 ${no}을(를) 찾지 못했습니다`)
-    return { content: [{ type: "text", text: `${NOTE}\n\n${rule.map(format).join("\n\n")}` }] }
+    const parts = String(args.id ?? "").split("|").map(x => x.trim())
+    const law = parts[0] ? (lawOf(parts[0]) ?? BOOKS.find(b => b.law === parts[0] || b.name === parts[0])?.law) : undefined
+    const kind = parts.length === 3 ? parts[1] : "기본통칙"
+    const raw = parts[parts.length - 1]
+    if (parts.length < 2 || !law || !/\d/.test(raw) || (kind !== "기본통칙" && kind !== "집행기준")) {
+      return notFoundResponse("id 형식은 '법인세법|기본통칙|19-19…41' 또는 '법인세법|집행기준|19-19-3'입니다 — search_decisions(domain='tax_rule') 결과의 id를 넣으세요")
+    }
+    const no = normalizeRuleNo(raw)
+    const pool: BasicRule[] = []
+    if (kind === "기본통칙") { if (LAWS[law]) pool.push(...await load(law)) }
+    else for (const b of BOOKS.filter(x => x.law === law)) pool.push(...await loadStandards(b))
+    const rule = pool.filter(r => r.no === no)
+    if (rule.length === 0) return notFoundResponse(`${law} ${kind} ${no}을(를) 찾지 못했습니다`)
+    return { content: [{ type: "text", text: truncateResponse(`${NOTE}${kind === "집행기준" ? `\n${PDF_NOTE}` : ""}\n\n${rule.map(format).join("\n\n")}`) }] }
   } catch (error) {
     return formatToolError(error, "get_decision_text[tax_rule]")
   }

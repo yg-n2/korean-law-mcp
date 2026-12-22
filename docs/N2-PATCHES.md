@@ -30,7 +30,7 @@ squash 재적용 이후 n2 의 기준점은 각 동기화 절에 적은 상류 �
 | 10 | 0건 시 축약 전에 검색 범위 전환 (nts·ministry) | `tools/decision-search-fallback.ts`, ★`unified-decisions.ts` 디스패치·options 설명 | `decision-search-fallback.test.ts` | 미반영 (options 설명은 PR 후보) |
 | 11 | 대비표 HWPX 파일 저장 비활성 | ★`index.ts`, ★`amendment-table.ts`, ★`tool-registry.ts`, ★`legal-analysis.ts` | `n2-file-output-off.test.ts`, ★`amendment-table.test.ts` | 불가 (상류 의도 기능) |
 | 12 | MST 단독 조회 공포본 → 시행 판, 현행 조회 판 안내(반영 개정·현행 여부·시행 전 개정) | `lib/law-text-slice-n2.ts`·`lib/law-currency-n2.ts`(신규), ★`api-client.ts`(3곳), ★`law-text.ts`(1블록) | `law-text-slice-n2.test.ts` | 미반영 (★상류 보고 후보) |
-| 13 | 국세 기본통칙 조회(domain=`tax_rule`) | `tools/tax-basic-rules-n2.ts`(신규), ★`unified-decisions.ts` 도메인 표·설명 | `tax-basic-rules-n2.test.ts` | 미반영 (PR 후보) |
+| 13 | 국세 기본통칙·세법집행기준 조회(domain=`tax_rule`) | `tools/tax-basic-rules-n2.ts`·`tax-practice-standards-n2.ts`(신규), ★`unified-decisions.ts` 도메인 표·설명 | `tax-basic-rules-n2.test.ts` | 미반영 (PR 후보) |
 | 시험 | 상류 시험 Windows 수정 (`HOME`과 함께 `USERPROFILE`) | ★`amendment-table.test.ts` | — | 미반영 (PR 후보) |
 
 **은퇴(상류가 대체)**: 1 nts 본문(4.15.10) · 3 안건번호 표기(4.15.4, 시험도 2026-11-12 삭제) · 6 L2 본문 한도(4.15.0, "상류 회귀 고정" 시험 1건만 유지) ·
@@ -431,10 +431,12 @@ squash 재적용 이후 n2 의 기준점은 각 동기화 절에 적은 상류 �
 - **무엇을**: 국세법령정보시스템(taxlaw.nts.go.kr)의 기본통칙 화면이 쓰는 공개 요청(`ASISTD001MR03` 연도 목록 → `ASISTD001MR02` 그 해 전문)으로 세목 하나를 통째로 받아
   안에서 낱말·번호로 찾는다. 세목별로 하루 기억. `options.law` 로 세목을 정하고, 없으면 질의의 세목 이름, 그것도 없으면 주요 6개 세목. 도구 수는 그대로(도메인만 추가)
 - **왜**: 법제처 API 에 기본통칙이 없어 노조 지원금(법인세법 기본통칙 19-19…41) 같은 실무 처리 근거를 찾지 못했다
-- **한계**: 세법집행기준은 PDF 로만 제공돼 다루지 않는다. 받지 못한 세목은 결과에 밝히고, 응답 형식이 바뀌면 "없음"이 아니라 오류로 낸다
-- **건드린 파일**: `src/tools/tax-basic-rules-n2.ts`(신규)·`.test.ts`(신규 7건), ★`src/tools/unified-decisions.ts`(import·도메인 표 4곳·설명 2곳)
+- **세법집행기준(같은 날 추가)**: 목차는 `ASISTE001MR03`·`ASISTE001MR02`, 본문은 책 PDF(3~9MB)를 받아 pdfjs 로 글자를 뽑고 목차의 번호·제목으로 나눈다. 13권, 세목을 정했을 때만 받고(첫 조회 2~6초)
+  뽑은 글만 하루 기억(파일 저장 없음). 목차의 80%를 못 맞추면 실패로 낸다. 실측 13권 모두 90% 이상(법인세 481/484)
+- **한계**: 집행기준 표는 칸이 섞일 수 있어 응답에 밝힌다. 프록시 환경에서는 집행기준을 받지 못한다. 받지 못한 세목은 결과에 밝히고, 응답 형식이 바뀌면 "없음"이 아니라 오류로 낸다
+- **건드린 파일**: `src/tools/tax-basic-rules-n2.ts`·`tax-practice-standards-n2.ts`(신규)·`.test.ts`(신규 9건), ★`src/tools/unified-decisions.ts`(import·도메인 표 4곳·설명 2곳)
 - **upstream PR 가능 여부**: 가능
-- **검증 방법**: 시험 7건, 실호출 `search_decisions {domain:"tax_rule", query:"노동조합", options:{law:"법인세법"}}` → 19-19…41
+- **검증 방법**: 시험 9건, 실호출 `search_decisions {domain:"tax_rule", query:"노동조합", options:{law:"법인세법"}}` → 19-19…41
 
 ## 상류 동기화 4.15.23 → 4.15.61 (2026-12-22, 상류 `75dc307`, 170커밋, squash 재적용)
 - 충돌 5파일: `index.ts`(패치 11 — 저장 기능 켜기 제외 유지), `chains.ts`(분할된 `chains/precedent.ts`·`chains/document-review.ts` 로 패치 2 이전),

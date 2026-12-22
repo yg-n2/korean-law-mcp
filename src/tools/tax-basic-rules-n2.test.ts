@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { BOOKS, clearStandardsCache, splitStandards } from "./tax-practice-standards-n2.js"
 import { clearBasicRuleCache, getBasicRuleText, normalizeRuleNo, searchBasicRules } from "./tax-basic-rules-n2.js"
 
 const row = (nm: string, cn: string) => ({ rgtYr: "2024", ntstTextNm: nm, ntstTextCntn: cn })
@@ -18,20 +19,22 @@ function stub(fail?: (body: string) => boolean) {
   }))
 }
 describe("N2 패치 13 — 국세 기본통칙", () => {
-  beforeEach(() => { calls = []; clearBasicRuleCache() })
+  beforeEach(() => { calls = []; clearBasicRuleCache(); clearStandardsCache() })
   afterEach(() => vi.unstubAllGlobals())
   it("번호의 가운데 점 표기를 맞춘다", () => expect(normalizeRuleNo("19-19 ... 41")).toBe("19-19…41"))
   it("조사가 붙은 낱말도 찾고 최신 연도판을 쓴다, 두 번째는 다시 받지 않는다", async () => {
     stub()
     const r = await searchBasicRules({} as any, { query: "노동조합 보조금", law: "법인세법" })
     expect(r.isError).toBeFalsy(); expect(r.content[0].text).toContain("19-19…41"); expect(r.content[0].text).toContain("2024년판")
-    await searchBasicRules({} as any, { query: "실질내용", law: "법인세" }); expect(calls.length).toBe(2)
+    await searchBasicRules({} as any, { query: "실질내용", law: "법인세" }); expect(calls.filter(c => c.startsWith("ASISTD")).length).toBe(2)
+    expect(r.content[0].text).toContain("받지 못한 자료"); expect(r.content[0].text).toContain("법인세 집행기준")
   })
   it("번호로 찾고 본문을 준다", async () => {
     stub()
     expect((await searchBasicRules({} as any, { query: "법인세법 19-19...41" })).content[0].text).toContain("총 1건")
     const g = await getBasicRuleText({} as any, { id: "법인세법|19-19…41" })
     expect(g.content[0].text).toContain("영 제40조 제2항"); expect(g.content[0].text).toContain("법령이 아닙니다")
+    expect((await getBasicRuleText({} as any, { id: "법인세법|기본통칙|19-19…41" })).content[0].text).toContain("제40조")
   })
   it("일부 낱말만 맞으면 밝힌다", async () => {
     stub(); expect((await searchBasicRules({} as any, { query: "노동조합 사무실", law: "법인세법" })).content[0].text).toContain("일부 낱말만")
@@ -42,9 +45,16 @@ describe("N2 패치 13 — 국세 기본통칙", () => {
     const e = await searchBasicRules({} as any, { query: "노동조합", law: "법인세법" }); expect(e.isError).toBe(true); expect(e.content[0].text).not.toContain("NOT_FOUND")
   })
   it("일부 세목만 실패하면 빠진 세목을 밝힌다", async () => {
-    stub(b => b.includes("100000000000001565")); expect((await searchBasicRules({} as any, { query: "노동조합" })).content[0].text).toContain("받지 못한 세목")
+    stub(b => b.includes("100000000000001565")); expect((await searchBasicRules({} as any, { query: "노동조합" })).content[0].text).toContain("받지 못한 자료")
   })
   it("모르는 세목·잘못된 id 는 안내한다", async () => {
     stub(); expect((await searchBasicRules({} as any, { query: "x", law: "민법" })).isError).toBe(true); expect((await getBasicRuleText({} as any, { id: "123" })).isError).toBe(true)
   })
+  it("집행기준: 차례와 본문에 겹친 번호는 본문을, 같은 번호의 다른 세법은 제목으로 가른다", () => {
+    const lines = ["집행기준 19-19-3 종업원 관련 비용의 처리  45", "집행기준 1-0-1 주세의 목적", "주세는 …", "집행기준 1-0-1 인지세의 목적", "인지세는 문서에 부과한다.",
+      "집행기준 19-19-3 종업원 관련 비용의 ", "처리", "① 부임수당은 손금에 산입한다.", "87", "제2절 손금", "집행기준 19-19-4 없는 번호", "다음"]
+    const r = splitStandards(lines, [{ no: "19-19-3", title: "종업원 관련 비용의 처리" }, { no: "1-0-1", title: "인지세의 목적" }, { no: "9-9-9", title: "본문 없음" }], ["제2절 손금"], "법인세법", "2026")
+    expect(r.map(x => [x.no, x.text])).toEqual([["19-19-3", "① 부임수당은 손금에 산입한다."], ["1-0-1", "인지세는 문서에 부과한다."]])
+  })
+  it("집행기준 책 목록은 이름이 겹치지 않는다", () => expect(new Set(BOOKS.map(b => b.name)).size).toBe(BOOKS.length))
 })

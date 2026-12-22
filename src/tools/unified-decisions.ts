@@ -84,7 +84,7 @@ const DOMAIN_LABELS: Record<Domain, string> = {
   public_inst: "공공기관 규정",
   treaty: "조약",
   english_law: "영문법령",
-  tax_rule: "국세 기본통칙",
+  tax_rule: "국세 기본통칙·세법집행기준",
 }
 
 // Search handler dispatch table
@@ -168,7 +168,7 @@ export const SearchDecisionsSchema = z.object({
   page: z.number().min(1).default(1).optional().describe("페이지 (기본1)"),
   sort: z.string().optional().describe("정렬: lasc/ldes/dasc/ddes/nasc/ndes"),
   options: z.record(z.string(), z.unknown()).optional().describe(
-    "도메인별 옵션. prec:{court,caseNumber,fromDate,toDate,search(1=판례명 기본·2=본문·\"both\"=판례명+본문)} tax_tribunal:{cls,gana,dpaYd,rslYd} customs:{inq,rpl,gana,explYd} nts:{search(1=안건명 기본·2=요지·회신),explYd} moel·mois:{search(1=안건명 기본·2=본문),explYd} ministry:{ministry(필수: 부처 코드 molit·moef·mohw… 또는 부처명 '국토교통부'),search,explYd} constitutional:{caseNumber} interpretation:{fromDate,toDate} treaty:{cls,natCd,eftYd,concYd} tax_rule(국세 기본통칙):{law(세목 — 법인세법·소득세법·부가가치세법 등, 생략하면 주요 6개 세목)}"
+    "도메인별 옵션. prec:{court,caseNumber,fromDate,toDate,search(1=판례명 기본·2=본문·\"both\"=판례명+본문)} tax_tribunal:{cls,gana,dpaYd,rslYd} customs:{inq,rpl,gana,explYd} nts:{search(1=안건명 기본·2=요지·회신),explYd} moel·mois:{search(1=안건명 기본·2=본문),explYd} ministry:{ministry(필수: 부처 코드 molit·moef·mohw… 또는 부처명 '국토교통부'),search,explYd} constitutional:{caseNumber} interpretation:{fromDate,toDate} treaty:{cls,natCd,eftYd,concYd} tax_rule(국세 기본통칙·세법집행기준):{law(세목 — 법인세법·소득세법·양도소득세·부가가치세법 등. 생략하면 주요 6개 세목의 기본통칙만)}"
   ),
   apiKey: z.string().optional(),
 })
@@ -262,7 +262,7 @@ export async function searchDecisions(
 
 export const GetDecisionTextSchema = z.object({
   domain: z.enum(DOMAINS).describe("도메인 선택 (enum 값 참조)"),
-  id: z.string().describe("일련번호/ID (search 결과에서 획득. nts·ministry=moef는 본문조회ID(ntstDcmId), tax_rule은 '법인세법|19-19…41')"),
+  id: z.string().describe("일련번호/ID (search 결과에서 획득. nts·ministry=moef는 본문조회ID(ntstDcmId), tax_rule은 검색 결과의 id 그대로)"),
   full: z.boolean().optional().describe("true=본문 전문 그대로. 미지정=이유/전문 섹션 계단식 축약 (판시·요지·주문은 항상 full)"),
   options: z.record(z.string(), z.unknown()).optional().describe(
     "도메인별 옵션. treaty:{chrClsCd:'010202'(한)/'010203'(영)} english_law:{mst,lawName} ministry:{ministry(search 때와 같은 부처)} prec/constitutional/admin_appeal/interpretation:{caseName}"
