@@ -1,8 +1,8 @@
 /**
  * N2 패치 #13 — 세법집행기준 (국세법령정보시스템, PDF)
  *
- * 목차(번호·제목)는 조회로, 본문은 책 PDF 의 글자를 뽑아 목차의 번호·제목으로 나눈다. 책 한 권이 3~9MB 라
- * 세목을 정했을 때만 받고, 뽑은 글만 하루 기억한다(파일은 저장하지 않는다).
+ * 본문은 책 PDF 의 글자를 뽑아 "집행기준 번호 제목" 줄로 나눈다. 조회로 받는 목차는 두 줄짜리 제목을 잇고 빠진 항목을
+ * 알아내는 데만 쓴다(목차에 다른 세법 항목이 섞이거나 번호가 틀린 책이 있다). 책 한 권이 3~9MB 라 세목을 정했을 때만 받고, 뽑은 글만 하루 기억한다(파일은 저장하지 않는다).
  */
 import { fetchWithRetry } from "../lib/fetch-with-retry.js"
 import { getExternalHttpsProxyConfig } from "../lib/external-https-proxy.js"
@@ -28,37 +28,71 @@ export const BOOKS: StandardsBook[] = [
 ]
 const MAX_PDF = 30 * 1024 * 1024
 const DAY = 24 * 60 * 60 * 1000
-const cache = new Map<string, { at: number; rules: Promise<BasicRule[]> }>()
+/** missing = 목차에는 있으나 본문에서 읽지 못한 항목("번호 제목") */
+export interface Standards { rules: BasicRule[]; missing: string[] }
+const cache = new Map<string, { at: number; book: Promise<Standards> }>()
 export function clearStandardsCache(): void { cache.clear() }
 
 const squash = (s: string): string => s.replace(/[\s･·ㆍ・]+/g, "")
-/** "19의2-19의2-10" 처럼 숫자·의·~ 로 된 번호와 그 뒤 제목 */
-const HEAD = /^\s*집행기준\s*([0-9][0-9의~～\-–]*)\s*(.*)$/
+/** 번호와 제목 사이는 띄어 쓴다 — "집행기준 65-60-1에서와 같이"처럼 붙은 줄은 본문 속 참조다 */
+const HEAD = /^\s*집행기준\s*([0-9](?:[0-9의~～∼\-–]*[0-9])?)(?:\s+(.*))?$/
+const LEADER = /[·.…⋯‥]{3,}|【/
+const APPENDIX = /신구조문\s*대비표/
+/** 한 책에 여러 세법이 든 경우의 구분 줄: "✲ 증권거래세", "✲ 인지세 _55", "종합부동산세 집행기준 _1" */
+const DIVIDER = /^\s*(?:✲\s*(\S+?)|(\S+)\s+집행기준)\s*(?:_\s*\d+)?\s*$/
+const TAXES = new Set([...BOOKS.map(b => b.name), "주세", "주류면허법"])
+const PAGE_MARK = /^\s*(?:\d{1,4}\s*(?:_.*집행기준\s*)?|.*집행기준\s*_\s*\d{1,4}\s*|✲.*|제\s*\d+\s*(?:편|장|절|관)(?:\s.*)?)$/
 
-/** 책의 줄들을 목차(번호·제목)로 나눈다. 같은 번호가 차례·본문·다른 세법에 겹쳐 나오므로 제목이 맞는 것 중 본문이 가장 긴 것을 쓴다 */
-export function splitStandards(lines: string[], toc: Array<{ no: string; title: string }>, chapters: string[], law: string, year: string): BasicRule[] {
-  const heads: Array<{ at: number; no: string; title: string }> = []
-  lines.forEach((l, at) => { const m = HEAD.exec(l); if (m) heads.push({ at, no: m[1].replace(/[–]/g, "-"), title: m[2] }) })
+/** 책의 줄들을 항목으로 나눈다 */
+export function splitStandards(lines: string[], toc: Array<{ no: string; title: string }>, chapters: string[], book: Pick<StandardsBook, "name" | "law">, year: string): Standards {
+  const first = lines.findIndex(l => HEAD.test(l) && !LEADER.test(l))
+  // 책 뒤의 신구조문 대비표(개정 전 문구가 섞여 있다)는 본문이 아니다. 차례에 적힌 같은 이름은 첫 항목보다 앞이다
+  const end = lines.findIndex((l, i) => i > first && APPENDIX.test(l))
+  const body = lines.slice(0, end < 0 ? lines.length : end)
   const chapterSet = new Set(chapters.map(squash).filter(Boolean))
-  const isFurniture = (l: string): boolean => /^\s*\d{1,4}\s*$/.test(l) || /^제\s*\d+\s*(편|장|절|관)/.test(l.trim()) || chapterSet.has(squash(l))
-  const out: BasicRule[] = []
-  for (const t of toc) {
-    let best: string | undefined
-    heads.forEach((h, i) => {
-      if (h.no !== t.no) return
-      const want = squash(t.title), got = squash(h.title)
-      const next = heads[i + 1]?.at ?? lines.length
-      if (!got || !(want.startsWith(got.slice(0, 8)) || got.startsWith(want.slice(0, 8)))) return
-      const body = lines.slice(h.at + 1, next)
+  const isFurniture = (l: string): boolean => PAGE_MARK.test(l) || chapterSet.has(squash(l))
+
+  const fits = (want: string, got: string): boolean => want.startsWith(got.slice(0, 8)) || got.startsWith(want.slice(0, 8))
+  const same = (h: { no: string; title: string }, t: { no: string; title: string }): boolean =>
+    h.no === normalizeRuleNo(t.no) && fits(squash(t.title), squash(h.title))
+  const heads: Array<{ at: number; no: string; title: string; tax?: string }> = []
+  let tax: string | undefined
+  body.forEach((l, at) => {
+    const d = DIVIDER.exec(l)
+    const name = d?.[1] ?? d?.[2]
+    if (name && TAXES.has(name)) tax = name
+    const m = HEAD.exec(l)
+    if (!m || LEADER.test(l)) return
+    const h = { at, no: normalizeRuleNo(m[1]), title: (m[2] ?? "").trim(), tax }
+    // 목차에 없는데 같은 번호가 앞에 있었으면 "집행기준 9-4의3-1 산식의 …" 같은 본문 속 참조다
+    if (toc.some(t => same(h, t)) || !heads.some(x => x.no === h.no && x.tax === tax)) heads.push(h)
+  })
+  const mine = (t?: string): boolean => t === undefined || t === book.name
+
+  const found = new Map<string, BasicRule>()
+  heads.forEach((h, i) => {
+    if (!mine(h.tax)) return
+    const text = body.slice(h.at + 1, heads[i + 1]?.at ?? body.length).filter(l => l.trim() && !isFurniture(l))
+    const listed = toc.find(t => same(h, t))
+    let title = h.title
+    if (listed) {
       // 두 줄로 나뉜 제목의 나머지를 본문에서 뺀다
-      let title = got
-      while (body.length > 0 && title.length < want.length && want.startsWith(title + squash(body[0]))) title += squash(body.shift()!)
-      const text = body.filter(l => l.trim() && !isFurniture(l)).join("\n").trim()
-      if (text && (best === undefined || text.length > best.length)) best = text
-    })
-    if (best) out.push({ kind: "집행기준", law, year, no: normalizeRuleNo(t.no), title: t.title, text: best })
-  }
-  return out
+      const want = squash(listed.title)
+      let got = squash(h.title)
+      while (text.length > 0 && got.length < want.length && want.startsWith(got + squash(text[0]))) got += squash(text.shift()!)
+      title = listed.title
+    }
+    const joined = text.join("\n").trim()
+    const key = `${h.no}|${squash(title)}`
+    if (joined && joined.length > (found.get(key)?.text.length ?? 0)) {
+      found.set(key, { kind: "집행기준", law: book.law, year, no: h.no, title, text: joined })
+    }
+  })
+  const rules = [...found.values()]
+  const others = heads.filter(h => !mine(h.tax))
+  const missing = toc.filter(t => !rules.some(r => same(r, t) || squash(r.title) === squash(t.title)) && !others.some(h => same(h, t)))
+    .map(t => `${t.no} ${t.title}`)
+  return { rules, missing }
 }
 
 async function pdfLines(data: Uint8Array): Promise<string[]> {
@@ -91,7 +125,7 @@ async function download(fileId: string, fileSn: string): Promise<Uint8Array> {
   return data
 }
 
-async function fetchBook(b: StandardsBook): Promise<BasicRule[]> {
+async function fetchBook(b: StandardsBook): Promise<Standards> {
   const editions = (await action("ASISTE001MR03", { ntstBscId: b.lawId, ntstPlcnBkId: b.bookId }, "exeBaseDVOList"))
     .filter((y: any) => /^\d{4}$/.test(String(y?.rgtYr)) && y.fleId && y.fleSn).sort((x: any, y: any) => Number(y.rgtYr) - Number(x.rgtYr))
   const ed = editions[0]
@@ -101,17 +135,25 @@ async function fetchBook(b: StandardsBook): Promise<BasicRule[]> {
   const toc = list.filter((x: any) => String(x?.lawClCd) === "5").map(name)
     .map((t: string) => /^(\S+)\s+(.+)$/.exec(t)).filter((m): m is RegExpExecArray => m !== null).map(m => ({ no: m[1], title: m[2].trim() }))
   const chapters = list.filter((x: any) => String(x?.lawClCd) !== "5").map(name)
-  const rules = splitStandards(await pdfLines(await download(String(ed.fleId), String(ed.fleSn))), toc, chapters, b.law, String(ed.rgtYr))
-  // 파일 모양이 바뀌면 조용히 일부만 찾게 된다 — 목차의 80%를 못 읽으면 실패로 본다
-  if (toc.length === 0 || rules.length < toc.length * 0.8) throw new Error(`본문을 목차와 맞추지 못했습니다(${rules.length}/${toc.length})`)
-  return rules
+  const book = splitStandards(await pdfLines(await download(String(ed.fleId), String(ed.fleSn))), toc, chapters, b, String(ed.rgtYr))
+  // 파일 모양이 바뀌면 조용히 일부만 찾게 된다 — 목차의 20%를 넘게 못 읽으면 실패로 본다
+  if (toc.length === 0 || book.rules.length === 0 || book.missing.length > toc.length * 0.2) {
+    throw new Error(`본문을 목차와 맞추지 못했습니다(목차 ${toc.length}건 중 ${book.missing.length}건 없음)`)
+  }
+  return book
 }
 
-export function loadStandards(b: StandardsBook): Promise<BasicRule[]> {
+export async function loadStandards(b: StandardsBook): Promise<Standards> {
   const hit = cache.get(b.name)
-  if (hit && Date.now() - hit.at < DAY) return hit.rules
-  const rules = fetchBook(b)
-  cache.set(b.name, { at: Date.now(), rules })
-  rules.catch(() => { if (cache.get(b.name)?.rules === rules) cache.delete(b.name) })
-  return rules
+  if (hit && Date.now() - hit.at < DAY) {
+    // 먼저 받던 호출이 취소되거나 실패했으면 그 실패를 물려받지 않고 새로 받는다
+    const shared = await hit.book.catch(() => undefined)
+    if (shared) return shared
+    const again = cache.get(b.name)
+    if (again && again !== hit) return again.book
+  }
+  const book = fetchBook(b)
+  cache.set(b.name, { at: Date.now(), book })
+  book.catch(() => { if (cache.get(b.name)?.book === book) cache.delete(b.name) })
+  return book
 }

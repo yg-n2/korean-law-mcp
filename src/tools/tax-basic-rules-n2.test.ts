@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { BOOKS, clearStandardsCache, splitStandards } from "./tax-practice-standards-n2.js"
-import { clearBasicRuleCache, getBasicRuleText, normalizeRuleNo, searchBasicRules } from "./tax-basic-rules-n2.js"
+import { clearBasicRuleCache, getBasicRuleText, normalizeRuleNo, parseRules, searchBasicRules } from "./tax-basic-rules-n2.js"
 
 const row = (nm: string, cn: string) => ({ rgtYr: "2024", ntstTextNm: nm, ntstTextCntn: cn })
 const RULES = [
@@ -51,10 +51,40 @@ describe("N2 패치 13 — 국세 기본통칙", () => {
     stub(); expect((await searchBasicRules({} as any, { query: "x", law: "민법" })).isError).toBe(true); expect((await getBasicRuleText({} as any, { id: "123" })).isError).toBe(true)
   })
   it("집행기준: 차례와 본문에 겹친 번호는 본문을, 같은 번호의 다른 세법은 제목으로 가른다", () => {
-    const lines = ["집행기준 19-19-3 종업원 관련 비용의 처리  45", "집행기준 1-0-1 주세의 목적", "주세는 …", "집행기준 1-0-1 인지세의 목적", "인지세는 문서에 부과한다.",
+    const lines = ["집행기준 19-19-3 【종업원 관련 비용의 처리】 ····· 45", "집행기준 1-0-1 주세의 목적", "주세는 …", "집행기준 1-0-1 인지세의 목적", "인지세는 문서에 부과한다.",
       "집행기준 19-19-3 종업원 관련 비용의 ", "처리", "① 부임수당은 손금에 산입한다.", "87", "제2절 손금", "집행기준 19-19-4 없는 번호", "다음"]
-    const r = splitStandards(lines, [{ no: "19-19-3", title: "종업원 관련 비용의 처리" }, { no: "1-0-1", title: "인지세의 목적" }, { no: "9-9-9", title: "본문 없음" }], ["제2절 손금"], "법인세법", "2026")
-    expect(r.map(x => [x.no, x.text])).toEqual([["19-19-3", "① 부임수당은 손금에 산입한다."], ["1-0-1", "인지세는 문서에 부과한다."]])
+    const r = splitStandards(lines, [{ no: "19-19-3", title: "종업원 관련 비용의 처리" }, { no: "1-0-1", title: "인지세의 목적" }, { no: "9-9-9", title: "본문 없음" }], ["제2절 손금"], { name: "법인세", law: "법인세법" }, "2026")
+    expect(r.missing).toEqual(["9-9-9 본문 없음"])
+    expect(r.rules.filter(x => x.no !== "19-19-4" && x.title !== "주세의 목적").map(x => [x.no, x.text])).toEqual([["1-0-1", "인지세는 문서에 부과한다."], ["19-19-3", "① 부임수당은 손금에 산입한다."]])
+  })
+  const corp = { name: "종합부동산세", law: "종합부동산세법" }
+  it("집행기준: 책 뒤의 신구조문 대비표는 마지막 항목에 붙지 않는다", () => {
+    const r = splitStandards(["✲ 2026년 신구조문 대비표 ····· 9", "집행기준 1-0-1 목적", "본문", "✲ 2026년 세법집행기준 신구조문 대비표(법인세) _203", "종전 개정안", "옛 문구"], [{ no: "1-0-1", title: "목적" }], [], corp, "2026")
+    expect(r.rules.map(x => x.text)).toEqual(["본문"])
+  })
+  it("집행기준: 한 책에 든 다른 세법은 구분 줄로 가르고, 목차에 섞이거나 빠진 항목에 속지 않는다", () => {
+    const lines = ["✲ 증권거래세 _36", "종합부동산세 집행기준 _1", "집행기준 2-0-1 주택의 정의", "주택이란 …", "36_ 종합부동산세·증권거래세 집행기준", "✲ 증권거래세 _37", "집행기준 2-0-1 과세대상에서 제외되는 주권", "주권은 …"]
+    const toc = [{ no: "2-0-1", title: "과세대상에서 제외되는 주권" }]
+    const a = splitStandards(lines, toc, [], corp, "2026"), b = splitStandards(lines, toc, [], { name: "증권거래세", law: "증권거래세법" }, "2026")
+    expect(a.rules.map(x => [x.title, x.text])).toEqual([["주택의 정의", "주택이란 …"]]); expect(a.missing).toEqual([])
+    expect(b.rules.map(x => [x.title, x.text])).toEqual([["과세대상에서 제외되는 주권", "주권은 …"]])
+  })
+  it("집행기준: 줄 머리에 온 본문 속 참조에서 자르지 않고, 물결표 번호도 읽는다", () => {
+    const r = splitStandards(["집행기준 65-60-2 평가", "앞", "집행기준 65-60-1에서와 같이 평가한다.", "집행기준 65-60-2 산식의 금액은", "집행기준 65-60-1의 1세대는", "뒤", "집행기준 75∼75의9-0-1 가산세 종류", "표"], [], [], corp, "2026")
+    expect(r.rules.map(x => [x.no, x.text])).toEqual([["65-60-2", "앞\n집행기준 65-60-1에서와 같이 평가한다.\n집행기준 65-60-2 산식의 금액은\n집행기준 65-60-1의 1세대는\n뒤"], ["75~75의9-0-1", "표"]])
+  })
+  it("삭제된 통칙은 삭제됐다고 보여 준다", () => {
+    expect(parseRules("법인세법", [row("1-0…1 【 옛 통칙 】", "<p>&nbsp;<삭제 2019.12.23.></p>")])[0].text).toBe("<삭제 2019.12.23.>")
+  })
+  it("삭제된 통칙은 살아 있는 항목 뒤에 둔다", async () => {
+    RULES.unshift(row("2-0…1 【 노동조합 지부 】", "<삭제 2019.12.23.>"))
+    try {
+      stub(); const t = (await searchBasicRules({} as any, { query: "노동조합", law: "법인세법" })).content[0].text
+      expect(t.indexOf("19-19…41")).toBeGreaterThan(0); expect(t.indexOf("19-19…41")).toBeLessThan(t.indexOf("2-0…1"))
+    } finally { RULES.shift() }
+  })
+  it("'양도'가 든 질문을 양도소득세로 좁히지 않는다", async () => {
+    stub(); expect((await searchBasicRules({} as any, { query: "양도손익 노동조합" })).content[0].text).toContain("법인세법 기본통칙")
   })
   it("집행기준 책 목록은 이름이 겹치지 않는다", () => expect(new Set(BOOKS.map(b => b.name)).size).toBe(BOOKS.length))
 })

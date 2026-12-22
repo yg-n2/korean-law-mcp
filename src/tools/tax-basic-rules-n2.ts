@@ -51,14 +51,14 @@ export function clearBasicRuleCache(): void { cache.clear() }
 
 function plain(html: unknown): string {
   return String(html ?? "")
-    .replace(/<br\s*\/?>|<\/p>|<\/tr>|<\/li>/gi, "\n").replace(/<\/t[dh]>/gi, " | ").replace(/<[^>]+>/g, "")
+    .replace(/<br\s*\/?>|<\/p>|<\/tr>|<\/li>/gi, "\n").replace(/<\/t[dh]>/gi, " | ").replace(/<\/?[a-z!][^>]*>/gi, "")
     .replace(/&nbsp;/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&")
     .split("\n").map(l => l.replace(/[ \t\u00a0]+/g, " ").trim()).filter(Boolean).join("\n")
 }
 
-/** "19-19…41" 의 가운데 점은 …·...·‥ 로 섞여 쓰인다 */
+/** "19-19…41" 의 가운데 점과 물결·줄표는 여러 글자로 섞여 쓰인다 */
 export function normalizeRuleNo(s: string): string {
-  return s.replace(/\s+/g, "").replace(/\.{2,}|…|‥|⋯|···/g, "…")
+  return s.replace(/\s+/g, "").replace(/\.{2,}|…|‥|⋯|···/g, "…").replace(/[～∼]/g, "~").replace(/–/g, "-")
 }
 
 export async function action(actionId: string, param: Record<string, string>, listKey = "bscExrDVOList"): Promise<any[]> {
@@ -116,7 +116,7 @@ function lawOf(text: string): string | undefined {
 
 /** 세목을 가리키는 말 → 집행기준 책. 소득세는 종합소득세·양도소득세 두 권이다 */
 function booksOf(text: string, law: string | undefined): StandardsBook[] {
-  if (/양도/.test(text)) return BOOKS.filter(b => b.name === "양도소득세")
+  if (/양도소득세|양도세/.test(text)) return BOOKS.filter(b => b.name === "양도소득세")
   if (/종합부동산세|종부세/.test(text)) return BOOKS.filter(b => b.name === "종합부동산세")
   if (/증권거래세/.test(text)) return BOOKS.filter(b => b.name === "증권거래세")
   return law ? BOOKS.filter(b => b.law === law) : []
@@ -146,13 +146,14 @@ export async function searchBasicRules(_api: LawApiClient, args: any): Promise<R
     const failed: string[] = []
     const rules: BasicRule[] = []
     const covered: string[] = []
+    const missing: string[] = []
     const take = async (label: string, get: () => Promise<BasicRule[]>): Promise<void> => {
       try { rules.push(...await get()); covered.push(label) }
       catch (e) { rethrowIfFatal(e); failed.push(`${label}(${(e as Error).message})`) }
     }
     const laws = named ? [named] : books.length > 0 ? [] : DEFAULT_LAWS
     for (const law of laws) await take(`${law} 기본통칙`, () => load(law))
-    for (const b of books) await take(`${b.name} 집행기준`, () => loadStandards(b))
+    for (const b of books) await take(`${b.name} 집행기준`, async () => { const s = await loadStandards(b); missing.push(...s.missing); return s.rules })
     if (rules.length === 0) throw new Error(`자료를 받지 못했습니다: ${failed.join(", ")}`)
 
     const no = normalizeRuleNo(words.join(""))
@@ -167,12 +168,12 @@ export async function searchBasicRules(_api: LawApiClient, args: any): Promise<R
       }).filter(x => x.any > 0)
       const best = Math.max(0, ...scored.map(x => x.any))
       loose = best > 0 && best < words.length
-      hits = scored.filter(x => x.any === best).sort((a, b) => b.inTitle - a.inTitle).map(x => x.r)
+      hits = scored.filter(x => x.any === best).sort((a, b) => Number(isDeleted(a.r)) - Number(isDeleted(b.r)) || b.inTitle - a.inTitle).map(x => x.r)
     }
     const warn = failed.length > 0 ? `\n⚠ 받지 못한 자료(결과에 빠져 있음): ${failed.join(", ")}` : ""
     const more = books.length === 0 ? "\nℹ 세법집행기준은 options.law 로 세목을 정하면 함께 찾습니다." : ""
     if (hits.length === 0) {
-      return notFoundResponse(`'${query}' — ${covered.join("·")}에서 찾지 못했습니다${warn}${more}`, ["낱말을 줄이거나 조문의 말로 바꿔 다시 찾기"])
+      return notFoundResponse(`'${query}' — ${covered.join("·")}에서 찾지 못했습니다${warn}${unread(missing)}${more}`, ["낱말을 줄이거나 조문의 말로 바꿔 다시 찾기"])
     }
     const size = Math.max(1, Math.min(Number(args.display ?? 10) || 10, 10))
     const page = Math.max(1, Number(args.page ?? 1) || 1)
@@ -184,6 +185,14 @@ export async function searchBasicRules(_api: LawApiClient, args: any): Promise<R
   } catch (error) {
     return formatToolError(error, "search_decisions[tax_rule]")
   }
+}
+
+/** "<삭제 2019.12.23.>"만 남은 통칙 — 보여 주되 살아 있는 항목 뒤에 둔다 */
+const isDeleted = (r: BasicRule): boolean => /^<[^>]*삭제[^>]*>$/.test(r.text)
+
+/** 목차에는 있는데 본문을 읽지 못한 항목 — 못 찾았을 때 "없다"고 단정하지 않게 알린다 */
+function unread(missing: string[]): string {
+  return missing.length === 0 ? "" : `\n⚠ 목차에는 있으나 본문을 읽지 못한 집행기준 ${missing.length}건: ${missing.slice(0, 10).join(" / ")}`
 }
 
 /** 목록에서는 긴 본문을 줄이고 전문은 id 로 받게 한다 */
@@ -203,10 +212,11 @@ export async function getBasicRuleText(_api: LawApiClient, args: any): Promise<R
     }
     const no = normalizeRuleNo(raw)
     const pool: BasicRule[] = []
+    const missing: string[] = []
     if (kind === "기본통칙") { if (LAWS[law]) pool.push(...await load(law)) }
-    else for (const b of BOOKS.filter(x => x.law === law)) pool.push(...await loadStandards(b))
+    else for (const b of BOOKS.filter(x => x.law === law)) { const s = await loadStandards(b); pool.push(...s.rules); missing.push(...s.missing) }
     const rule = pool.filter(r => r.no === no)
-    if (rule.length === 0) return notFoundResponse(`${law} ${kind} ${no}을(를) 찾지 못했습니다`)
+    if (rule.length === 0) return notFoundResponse(`${law} ${kind} ${no}을(를) 찾지 못했습니다${unread(missing)}`)
     return { content: [{ type: "text", text: truncateResponse(`${NOTE}${kind === "집행기준" ? `\n${PDF_NOTE}` : ""}\n\n${rule.map(format).join("\n\n")}`) }] }
   } catch (error) {
     return formatToolError(error, "get_decision_text[tax_rule]")
