@@ -41,7 +41,7 @@ const APPENDIX = /신구조문\s*대비표/
 /** 한 책에 여러 세법이 든 경우의 구분 줄: "✲ 증권거래세", "✲ 인지세 _55", "종합부동산세 집행기준 _1" */
 const DIVIDER = /^\s*(?:✲\s*(\S+?)|(\S+)\s+집행기준)\s*(?:_\s*\d+)?\s*$/
 const TAXES = new Set([...BOOKS.map(b => b.name), "주세", "주류면허법"])
-const PAGE_MARK = /^\s*(?:\d{1,4}\s*(?:_.*집행기준\s*)?|.*집행기준\s*_\s*\d{1,4}\s*|✲.*|제\s*\d+\s*(?:편|장|절|관)(?:\s.*)?)$/
+const PAGE_MARK = /^\s*(?:\d{1,4}\s*(?:_.*집행기준\s*)?|.*집행기준\s*_\s*\d{1,4}\s*|✲.*|제\s*\d+\s*(?:편|장|절|관)(?:의\s*\d+)?(?:\s.*)?|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+\.\s.*_\s*\d{1,4}\s*)$/
 
 /** 책의 줄들을 항목으로 나눈다 */
 export function splitStandards(lines: string[], toc: Array<{ no: string; title: string }>, chapters: string[], book: Pick<StandardsBook, "name" | "law">, year: string): Standards {
@@ -131,7 +131,7 @@ async function fetchBook(b: StandardsBook): Promise<Standards> {
   const ed = editions[0]
   if (!ed) throw new Error("발간 연도를 확인하지 못했습니다")
   const list = await action("ASISTE001MR02", { ntstBscId: b.lawId, rgtYr: String(ed.rgtYr) }, "exeBaseDVOList")
-  const name = (x: any): string => String(x?.ntstTextNm ?? "").trim()
+  const name = (x: any): string => String(x?.ntstTextNm ?? "").replace(/\s+/g, " ").trim()
   const toc = list.filter((x: any) => String(x?.lawClCd) === "5").map(name)
     .map((t: string) => /^(\S+)\s+(.+)$/.exec(t)).filter((m): m is RegExpExecArray => m !== null).map(m => ({ no: m[1], title: m[2].trim() }))
   const chapters = list.filter((x: any) => String(x?.lawClCd) !== "5").map(name)
