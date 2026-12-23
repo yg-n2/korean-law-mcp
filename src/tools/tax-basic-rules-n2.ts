@@ -45,7 +45,8 @@ const ALIASES: Array<[RegExp, string]> = [
 const ENDPOINT = "https://taxlaw.nts.go.kr/action.do"
 const REFERER = "https://taxlaw.nts.go.kr/st/USESTD002M.do"
 const DAY = 24 * 60 * 60 * 1000
-const cache = new Map<string, { at: number; rules: BasicRule[] }>()
+interface Loaded { rules: BasicRule[]; missing: string[] }
+const cache = new Map<string, { at: number; loaded: Loaded }>()
 
 export function clearBasicRuleCache(): void { cache.clear() }
 
@@ -86,27 +87,40 @@ export async function action(actionId: string, param: Record<string, string>, li
   return list
 }
 
+/** 항목 이름 줄 → 번호·제목. "117의 2-159의 2…1 【…】"처럼 번호 안에 띄어쓰기가 있거나 "기본통칙 130-0…1【…】"처럼 말이 붙은 것도 있다. 장·절 제목은 뺀다 */
+function ruleHead(x: any): RegExpExecArray | null {
+  const nm = plain(x?.ntstTextNm).replace(/\n/g, " ").replace(/^기본통칙\s*/, "")
+  return /^제\s*\d/.test(nm) ? null : /^(\d[^【]*?)\s*【\s*(.*?)\s*】/.exec(nm)
+}
+
+/** 번호는 있는데 본문이 빈 항목("번호 제목") */
+export function unreadRules(list: any[]): string[] {
+  return list.filter(x => !plain(x?.ntstTextCntn)).map(ruleHead).filter((m): m is RegExpExecArray => m !== null).map(m => `${normalizeRuleNo(m[1])} ${m[2]}`)
+}
+
 export function parseRules(law: string, list: any[]): BasicRule[] {
   const out: BasicRule[] = []
   for (const x of list) {
-    const m = /^(\S+)\s*【\s*(.*?)\s*】/.exec(plain(x?.ntstTextNm).replace(/\n/g, " "))
+    const m = ruleHead(x)
     const text = plain(x?.ntstTextCntn)
     if (m && text) out.push({ kind: "기본통칙", law, year: String(x.rgtYr ?? ""), no: normalizeRuleNo(m[1]), title: m[2], text })
   }
   return out
 }
 
-async function load(law: string): Promise<BasicRule[]> {
+async function load(law: string): Promise<Loaded> {
   const hit = cache.get(law)
-  if (hit && Date.now() - hit.at < DAY) return hit.rules
+  if (hit && Date.now() - hit.at < DAY) return hit.loaded
   const ntstBscId = LAWS[law]
   const years = (await action("ASISTD001MR03", { ntstBscId })).map((y: any) => String(y?.rgtYr ?? "")).filter((y: string) => /^\d{4}$/.test(y)).sort()
   const rgtYr = years[years.length - 1]
   if (!rgtYr) throw new Error(`${law} 기본통칙의 연도를 확인하지 못했습니다`)
-  const rules = parseRules(law, await action("ASISTD001MR02", { ntstBscId, rgtYr }))
+  const list = await action("ASISTD001MR02", { ntstBscId, rgtYr })
+  const rules = parseRules(law, list)
   if (rules.length === 0) throw new Error(`${law} 기본통칙 본문을 읽지 못했습니다`)
-  cache.set(law, { at: Date.now(), rules })
-  return rules
+  const loaded = { rules, missing: unreadRules(list) }
+  cache.set(law, { at: Date.now(), loaded })
+  return loaded
 }
 
 function lawOf(text: string): string | undefined {
@@ -152,7 +166,7 @@ export async function searchBasicRules(_api: LawApiClient, args: any): Promise<R
       catch (e) { rethrowIfFatal(e); failed.push(`${label}(${(e as Error).message})`) }
     }
     const laws = named ? [named] : books.length > 0 ? [] : DEFAULT_LAWS
-    for (const law of laws) await take(`${law} 기본통칙`, () => load(law))
+    for (const law of laws) await take(`${law} 기본통칙`, async () => { const s = await load(law); missing.push(...s.missing); return s.rules })
     for (const b of books) await take(`${b.name} 집행기준`, async () => { const s = await loadStandards(b); missing.push(...s.missing); return s.rules })
     if (rules.length === 0) throw new Error(`자료를 받지 못했습니다: ${failed.join(", ")}`)
 
@@ -180,7 +194,7 @@ export async function searchBasicRules(_api: LawApiClient, args: any): Promise<R
     const shown = hits.slice((page - 1) * size, page * size)
     const rest = hits.length > page * size ? ` — page=${page + 1}에 이어짐` : ""
     const head = `국세 기본통칙·집행기준 검색 결과 (${covered.join("·")}, 총 ${hits.length}건, ${page}페이지${rest})` +
-      `${loose ? " — 모든 낱말이 든 항목이 없어 일부 낱말만 맞는 결과" : ""}:${warn}${more}\n${NOTE}${shown.some(r => r.kind === "집행기준") ? `\n${PDF_NOTE}` : ""}\n\n`
+      `${loose ? " — 모든 낱말이 든 항목이 없어 일부 낱말만 맞는 결과" : ""}:${warn}${unread(missing)}${more}\n${NOTE}${shown.some(r => r.kind === "집행기준") ? `\n${PDF_NOTE}` : ""}\n\n`
     return { content: [{ type: "text", text: truncateResponse(head + shown.map(r => format(clip(r))).join("\n\n")) }] }
   } catch (error) {
     return formatToolError(error, "search_decisions[tax_rule]")
@@ -190,9 +204,9 @@ export async function searchBasicRules(_api: LawApiClient, args: any): Promise<R
 /** "<삭제 2019.12.23.>"만 남은 통칙 — 보여 주되 살아 있는 항목 뒤에 둔다 */
 const isDeleted = (r: BasicRule): boolean => /^<[^>]*삭제[^>]*>$/.test(r.text)
 
-/** 목차에는 있는데 본문을 읽지 못한 항목 — 못 찾았을 때 "없다"고 단정하지 않게 알린다 */
+/** 목차에는 있는데 본문을 읽지 못한 항목 — "없다"·"전부 찾았다"고 단정하지 않게 알린다 */
 function unread(missing: string[]): string {
-  return missing.length === 0 ? "" : `\n⚠ 목차에는 있으나 본문을 읽지 못한 집행기준 ${missing.length}건: ${missing.slice(0, 10).join(" / ")}`
+  return missing.length === 0 ? "" : `\n⚠ 목차에는 있으나 본문을 읽지 못한 항목 ${missing.length}건: ${missing.slice(0, 10).join(" / ")}`
 }
 
 /** 목록에서는 긴 본문을 줄이고 전문은 id 로 받게 한다 */
@@ -213,7 +227,7 @@ export async function getBasicRuleText(_api: LawApiClient, args: any): Promise<R
     const no = normalizeRuleNo(raw)
     const pool: BasicRule[] = []
     const missing: string[] = []
-    if (kind === "기본통칙") { if (LAWS[law]) pool.push(...await load(law)) }
+    if (kind === "기본통칙") { if (LAWS[law]) { const s = await load(law); pool.push(...s.rules); missing.push(...s.missing) } }
     else for (const b of BOOKS.filter(x => x.law === law)) { const s = await loadStandards(b); pool.push(...s.rules); missing.push(...s.missing) }
     const rule = pool.filter(r => r.no === no)
     if (rule.length === 0) return notFoundResponse(`${law} ${kind} ${no}을(를) 찾지 못했습니다${unread(missing)}`)
