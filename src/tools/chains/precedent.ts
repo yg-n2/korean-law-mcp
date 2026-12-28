@@ -97,6 +97,7 @@ async function fetchPrecedentDetailForChain(
     detailLimit,
     full: false,
     detailMemo: search.detailMemo,
+    relevanceGate: true, // N2 패치 #2: 무관 판례 전문 자동첨부 차단
   })
   return evidence ? { text: evidence.text, isError: evidence.isError } : null
 }
