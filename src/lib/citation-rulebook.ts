@@ -83,7 +83,8 @@ const severalOrgs = (orgs: Set<string>): RuleLookup =>
 
 /** regional: whole 에서 앞 낱말을 떼어 지자체 이름으로 시작하는 후보(긴 것부터). 자치법규 검색은 낱말을 모두 품은 이름을 준다 */
 async function findOrdinance(apiClient: LawApiClient, whole: string, regional: string[], certain: (name: string) => boolean, apiKey?: string): Promise<RuleLookup> {
-  const search = (query: string, nw?: "2") => searchAllRows((page) => apiClient.searchOrdinance({ query, display: 100, nw, page, apiKey }), parseOrdinances)
+  const search = (query: string, nw?: "2", enough?: (rows: Row[]) => boolean) =>
+    searchAllRows((page) => apiClient.searchOrdinance({ query, display: 100, nw, page, apiKey }), parseOrdinances, enough)
   if (!regional.length) {
     // "양구군계약심의위원회의 …" 처럼 시·군 이름을 붙여 쓴 이름은 글자가 같을 때만 받는다
     const all = await search(whole)
@@ -113,13 +114,14 @@ async function findOrdinance(apiClient: LawApiClient, whole: string, regional: s
       const same = rows.filter((r) => nameKey(r.name) === key && here(r))
       return same.length ? same : rows.filter((r) => city && nameKey(r.name).endsWith(key) && here(r))
     }
-    const found = await search(name)
+    // 시·도까지 적은 이름은 한 곳뿐이라 찾았으면 됐다. 시·군·구만 적은 이름은 끝까지 봐야 한 곳인지 안다
+    const pinned = !!org || first in REGION_ALIAS || PROVINCE_RE.test(first)
+    const found = await search(name, undefined, (rs) => pinned && rs.some((r) => nameKey(r.name) === key && here(r)))
     const rows = found.rows
     const hits = named(rows)
     const orgs = new Set(hits.map((r) => r.org))
     if (orgs.size > 1) return severalOrgs(orgs)
-    // 시·도까지 적은 이름은 한 곳뿐이라 찾았으면 됐다. 시·군·구만 적은 이름은 끝까지 봐야 한 곳인지 안다
-    if (!found.complete && (!hits.length || (!org && !PROVINCE_RE.test(first)))) return unsure(partialReason(found))
+    if (!found.complete && !(pinned && hits.length)) return unsure(partialReason(found))
     if (hits.length) return { kind: "rule", rule: await loadOrdinance(apiClient, hits[0], apiKey) }
     // 인용한 낱말이 낱말째 든 이름, 그다음 짧은 이름("주차장 조례" → "주차장 설치 및 관리 조례", "주차장특별회계 …" 아님)
     const missing = (r: Row) => rest.filter((w) => !r.name.split(" ").includes(w)).length
@@ -127,7 +129,7 @@ async function findOrdinance(apiClient: LawApiClient, whole: string, regional: s
     if (near) return miss(`자치법규 검색은 '${near.name}'(으)로만 매칭됨. 이름 확인 필요`)
     // "다시"·"연구" 같은 문장 낱말도 지자체 꼴이다. 그 이름의 지자체가 있을 때만 이 이름으로 본다
     if (city) {
-      const area = await search(first)
+      const area = await search(first, undefined, (rs) => rs.some(here))
       if (!area.rows.some(here)) {
         if (!area.complete) return unsure(partialReason(area))
         continue
@@ -167,9 +169,13 @@ async function findAdminRule(apiClient: LawApiClient, names: string[], apiKey?: 
   let partial: RuleLookup | undefined
   for (const name of names.slice(0, 4)) {
     const all = await searchAllRows((page) => apiClient.searchAdminRule({ query: name, display: 100, page, apiKey }), parseAdminRules)
-    if (!all.complete) partial ??= unsure(partialReason(all))
     const rows = all.rows.filter((r) => nameKey(r.name) === nameKey(name))
-    if (!rows.length) continue
+    if (!rows.length) {
+      if (!all.complete) partial ??= unsure(partialReason(all))
+      continue
+    }
+    // 더 긴 이름을 끝까지 못 봤으면 앞 낱말을 뗀 이름의 규정으로 정하지 않는다
+    if (partial) return partial
     const orgs = [...new Set(rows.map((r) => r.org))]
     if (orgs.length > 1) return unsure(`같은 이름의 행정규칙이 ${orgs.length}개 기관에 있어 정하지 못함 (${orgs.slice(0, 3).join(", ")})`)
     if (!all.complete) return unsure(partialReason(all))

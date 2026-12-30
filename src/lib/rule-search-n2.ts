@@ -6,19 +6,24 @@ const MAX_PAGES = 3
 
 export interface FullSearch<T> { rows: T[]; total: number; complete: boolean }
 
-/** 받은 건수가 전체 건수에 닿을 때까지 다음 쪽을 본다. 정상 0건으로 확인되지 않는 빈 응답은 조회 실패로 올린다 */
-export async function searchAllRows<T>(
+/**
+ * 받은 건수가 전체 건수에 닿을 때까지 다음 쪽을 본다. 정상 0건으로 확인되지 않는 빈 응답은 조회 실패로 올린다.
+ * 서버가 같은 쪽을 되풀이해 주면 일련번호가 겹쳐 complete 가 되지 않는다. enough: 이미 정해졌으면 뒤를 더 받지 않는다(뒤쪽 장애에 휘말리지 않게)
+ */
+export async function searchAllRows<T extends { id: string }>(
   fetchPage: (page: number) => Promise<string>,
-  parse: (xml: string) => { totalCnt: number; items: T[]; emptyConfirmed?: true },
+  parse: (xml: string) => { totalCnt: number; page: number; items: T[]; emptyConfirmed?: true },
+  enough: (rows: T[]) => boolean = () => false,
 ): Promise<FullSearch<T>> {
   const first = parse(await fetchPage(1))
   if (!first.items.length && !first.emptyConfirmed) throw new Error("검색 응답을 읽지 못함 (0건이라는 응답이 아님)")
-  const rows = [...first.items]
-  for (let page = 2; rows.length < first.totalCnt && page <= MAX_PAGES; page++) {
-    const { items } = parse(await fetchPage(page))
-    if (!items.length) break
-    rows.push(...items)
+  const byId = new Map(first.items.map((r) => [r.id, r]))
+  for (let page = 2; byId.size < first.totalCnt && page <= MAX_PAGES && !enough([...byId.values()]); page++) {
+    const next = parse(await fetchPage(page))
+    if (!next.items.length || next.page !== page) break
+    for (const r of next.items) byId.set(r.id, r)
   }
+  const rows = [...byId.values()]
   return { rows, total: first.totalCnt, complete: rows.length >= first.totalCnt }
 }
 

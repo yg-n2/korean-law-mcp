@@ -77,6 +77,28 @@ describe("verify_citations — 덜 본 검색으로 단정하지 않는다 (N2 �
     notDenied(await run({ searchAdminRule: async (p: { page?: number }) => admin(filler(400), p.page) }, `「${REG}」 제3조`))
     notDenied(await run({ searchOrdinance: async (p: { page?: number }) => ordin(filler(400), p.page) }, "「서울특별시 광진구 없는 이름 조례」 제3조"))
   })
+  it("서버가 같은 쪽을 되풀이해 주면 다 본 것으로 치지 않는다", async () => {
+    const all = [{ name: "당직 및 비상근무 규정", org: "국방부" }, ...filler(99), { name: "당직 및 비상근무 규정", org: "조달청" }]
+    for (const n of [undefined, 2]) { // 쪽 번호까지 1 로 오는 경우와 번호만 바꿔 오는 경우
+      const again = admin(all, 1)
+      const text = await run({ searchAdminRule: async (p: { page?: number }) => (p.page ?? 1) > 1 && n ? again.replace("<page>1<", `<page>${p.page}<`) : again }, "「당직 및 비상근무 규정」 제1조")
+      notDenied(text)
+      expect(text).toContain("101건 가운데 100건")
+    }
+  })
+  it("긴 이름을 끝까지 못 봤으면 앞 낱말을 뗀 이름으로 정하지 않는다", async () => {
+    const searchAdminRule = async (p: { query: string; page?: number }) =>
+      p.query === "업무처리 관리 규정" ? admin([{ name: "업무처리 관리 규정", org: "국방부" }]) : admin(filler(401), p.page)
+    const text = await run({ searchAdminRule }, "가나다 업무처리 관리 규정 제3조")
+    notDenied(text)
+    expect(text).toContain("401건 가운데 300건")
+  })
+  it("시·도까지 적은 자치법규를 찾았으면 뒤쪽 장애에 휘말리지 않는다", async () => {
+    const all = [{ name: "서울특별시 중구 주차장 조례", org: "서울특별시 중구" }, ...filler(400)]
+    const getOrdinance = async () => JSON.stringify({ LawService: { 조문: { 조: { 조문번호: "000300", 조문여부: "Y", 조제목: "설치", 조내용: "제3조(설치) 둔다." } } } })
+    const searchOrdinance = async (p: { page?: number }) => { if ((p.page ?? 1) > 1) throw new Error("서버 오류 (500)"); return ordin(all, 1) }
+    expect(await run({ searchOrdinance, getOrdinance }, "「서울특별시 중구 주차장 조례」 제3조")).toMatch(/✓ 서울특별시 중구/)
+  })
   it("시·도까지 적은 자치법규는 뒤가 남아도 찾은 것으로 정하고, 시·군·구만 적었으면 정하지 않는다", async () => {
     const all = [{ name: "서울특별시 중구 주차장 조례", org: "서울특별시 중구" }, ...filler(400)]
     const getOrdinance = async () => JSON.stringify({ LawService: { 조문: { 조: { 조문번호: "000300", 조문여부: "Y", 조제목: "설치", 조내용: "제3조(설치) 둔다." } } } })
