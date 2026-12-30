@@ -86,6 +86,11 @@ describe("verify_citations — 덜 본 검색으로 단정하지 않는다 (N2 �
       expect(text).toContain("101건 가운데 100건")
     }
   })
+  it("받는 사이 전체 건수가 바뀌면 다 본 것으로 치지 않는다", async () => {
+    const all = [{ name: "당직 및 비상근무 규정", org: "국방부" }, ...filler(199), { name: "당직 및 비상근무 규정", org: "조달청" }]
+    const searchAdminRule = async (p: { page?: number }) => admin((p.page ?? 1) === 1 ? all.slice(0, 200) : all, p.page)
+    notDenied(await run({ searchAdminRule }, "「당직 및 비상근무 규정」 제1조"))
+  })
   it("긴 이름을 끝까지 못 봤으면 앞 낱말을 뗀 이름으로 정하지 않는다", async () => {
     const searchAdminRule = async (p: { query: string; page?: number }) =>
       p.query === "업무처리 관리 규정" ? admin([{ name: "업무처리 관리 규정", org: "국방부" }]) : admin(filler(401), p.page)

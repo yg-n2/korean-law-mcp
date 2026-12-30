@@ -18,13 +18,15 @@ export async function searchAllRows<T extends { id: string }>(
   const first = parse(await fetchPage(1))
   if (!first.items.length && !first.emptyConfirmed) throw new Error("검색 응답을 읽지 못함 (0건이라는 응답이 아님)")
   const byId = new Map(first.items.map((r) => [r.id, r]))
-  for (let page = 2; byId.size < first.totalCnt && page <= MAX_PAGES && !enough([...byId.values()]); page++) {
+  let steady = true // 받는 사이 전체 건수가 바뀌면 빠진 것이 있는지 알 수 없다
+  for (let page = 2; steady && byId.size < first.totalCnt && page <= MAX_PAGES && !enough([...byId.values()]); page++) {
     const next = parse(await fetchPage(page))
     if (!next.items.length || next.page !== page) break
+    steady = next.totalCnt === first.totalCnt
     for (const r of next.items) byId.set(r.id, r)
   }
   const rows = [...byId.values()]
-  return { rows, total: first.totalCnt, complete: rows.length >= first.totalCnt }
+  return { rows, total: first.totalCnt, complete: steady && rows.length >= first.totalCnt }
 }
 
 export const partialReason = (s: FullSearch<unknown>): string =>
