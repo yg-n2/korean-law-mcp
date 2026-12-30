@@ -81,7 +81,7 @@ function fakeClient(fail?: "ordinance") {
       calls.push(`자치${nw ? "(연혁)" : ""} ${query}`)
       if (fail === "ordinance") throw new Error("서버 오류 (500)")
       const hits = ords.filter((o) => !!o.old === (nw === "2") && has(o.name, query))
-      return `<OrdinSearch><totalCnt>${hits.length}</totalCnt>${hits.map((o) => `<law id="1"><자치법규일련번호>${o.id}</자치법규일련번호><자치법규명><![CDATA[${o.name}]]></자치법규명><지자체기관명>${o.org}</지자체기관명></law>`).join("")}</OrdinSearch>`
+      return `<OrdinSearch><totalCnt>${hits.length}</totalCnt><page>1</page>${hits.map((o) => `<law id="1"><자치법규일련번호>${o.id}</자치법규일련번호><자치법규명><![CDATA[${o.name}]]></자치법규명><지자체기관명>${o.org}</지자체기관명></law>`).join("")}</OrdinSearch>`
     },
     getOrdinance: async (id: string) => {
       const o = ords.find((x) => x.id === id)!
@@ -93,7 +93,7 @@ function fakeClient(fail?: "ordinance") {
     searchAdminRule: async ({ query }: { query: string }) => {
       calls.push(`행정 ${query}`)
       const hits = rules.filter((r) => has(r.name, query))
-      return `<AdmRulSearch><totalCnt>${hits.length}</totalCnt>${hits.map((r) => `<admrul id="1"><행정규칙일련번호>${r.id}</행정규칙일련번호><행정규칙명><![CDATA[${r.name}]]></행정규칙명><소관부처명>${r.org}</소관부처명></admrul>`).join("")}</AdmRulSearch>`
+      return `<AdmRulSearch><totalCnt>${hits.length}</totalCnt><page>1</page>${hits.map((r) => `<admrul id="1"><행정규칙일련번호>${r.id}</행정규칙일련번호><행정규칙명><![CDATA[${r.name}]]></행정규칙명><소관부처명>${r.org}</소관부처명></admrul>`).join("")}</AdmRulSearch>`
     },
     getAdminRule: async (id: string) => {
       const r = rules.find((x) => x.id === id)!

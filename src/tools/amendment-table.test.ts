@@ -152,7 +152,7 @@ describe("amendment_table", () => {
     const input = AmendmentTableSchema.parse({ mst: "273437", lawName: "건축법", amendments: [{ text: NEW_22 }], outputPath })
 
     const remote = await amendmentTable(stub(), input)
-    expect(remote.content[0].text).toContain("HWPX 파일 저장은 로컬 실행(STDIO·CLI)에서만 됩니다")
+    expect(remote.content[0].text).toContain("이 배포판은 대비표 파일 저장을 지원하지 않습니다")
     await expect(readFile(outputPath)).rejects.toThrow()
 
     enableAmendmentFileOutput()

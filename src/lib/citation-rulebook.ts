@@ -11,6 +11,7 @@ import { hoMarkRe } from "./citation-ho.js"
 import { rethrowIfFatal } from "./fatal-errors.js"
 import { nameKey } from "./law-search.js"
 import { extractTag, parseSearchXML, toArray } from "./xml-parser.js"
+import { partialReason, searchAllRows } from "./rule-search-n2.js"
 
 const ORDINANCE_RE = /조례(?:\s*시행\s*규칙)?$/
 // 법령에는 없고 행정규칙에만 있는 이름 끝(현행 법령 5,655개 가운데 이렇게 끝나는 이름 0개, 2026-12-22)
@@ -53,9 +54,10 @@ export interface RuleBook {
   annexTitles?: string[]
 }
 
-/** 찾은 규정, 또는 못 정한 사유. absent 는 그 이름의 규정이 없다고 말할 수 있을 때다 */
-export type RuleLookup = { kind: "rule"; rule: RuleBook } | { kind: "rule_miss"; reason: string; absent?: boolean }
+/** 찾은 규정, 또는 못 정한 사유. absent 는 그 이름의 규정이 없다고 말할 수 있을 때, unsure(N2 패치 14)는 있거나 있을 수 있어 없다고 하면 안 될 때다 */
+export type RuleLookup = { kind: "rule"; rule: RuleBook } | { kind: "rule_miss"; reason: string; absent?: boolean; unsure?: boolean }
 const miss = (reason: string, absent = false): RuleLookup => ({ kind: "rule_miss", reason, ...(absent ? { absent } : {}) })
+const unsure = (reason: string): RuleLookup => ({ kind: "rule_miss", reason, unsure: true })
 
 interface Row { id: string; name: string; org: string }
 
@@ -73,20 +75,22 @@ export async function findRule(apiClient: LawApiClient, names: string[], quoted:
 
 const isRegion = (word: string): boolean => PROVINCE_RE.test(word) || CITY_RE.test(word)
 
-const ordinanceRows = (xml: string): Row[] => parseSearchXML(xml, "OrdinSearch", "law",
-  (c) => ({ id: extractTag(c, "자치법규일련번호"), name: extractTag(c, "자치법규명"), org: extractTag(c, "지자체기관명") })).items
+const parseOrdinances = (xml: string) => parseSearchXML(xml, "OrdinSearch", "law",
+  (c) => ({ id: extractTag(c, "자치법규일련번호"), name: extractTag(c, "자치법규명"), org: extractTag(c, "지자체기관명") }))
 
 const severalOrgs = (orgs: Set<string>): RuleLookup =>
-  miss(`같은 이름의 자치법규가 ${orgs.size}곳에 있어 정하지 못함 (${[...orgs].slice(0, 3).join(", ")}). 시·도 이름까지 적을 것`)
+  unsure(`같은 이름의 자치법규가 ${orgs.size}곳에 있어 정하지 못함 (${[...orgs].slice(0, 3).join(", ")}). 시·도 이름까지 적을 것`)
 
 /** regional: whole 에서 앞 낱말을 떼어 지자체 이름으로 시작하는 후보(긴 것부터). 자치법규 검색은 낱말을 모두 품은 이름을 준다 */
 async function findOrdinance(apiClient: LawApiClient, whole: string, regional: string[], certain: (name: string) => boolean, apiKey?: string): Promise<RuleLookup> {
-  const search = async (query: string, nw?: "2") => ordinanceRows(await apiClient.searchOrdinance({ query, display: 100, nw, apiKey }))
+  const search = (query: string, nw?: "2") => searchAllRows((page) => apiClient.searchOrdinance({ query, display: 100, nw, page, apiKey }), parseOrdinances)
   if (!regional.length) {
     // "양구군계약심의위원회의 …" 처럼 시·군 이름을 붙여 쓴 이름은 글자가 같을 때만 받는다
-    const same = (await search(whole)).filter((r) => nameKey(r.name) === nameKey(whole))
+    const all = await search(whole)
+    const same = all.rows.filter((r) => nameKey(r.name) === nameKey(whole))
     const orgs = new Set(same.map((r) => r.org))
     if (orgs.size > 1) return severalOrgs(orgs)
+    if (!all.complete) return unsure(partialReason(all))
     if (same.length) return { kind: "rule", rule: await loadOrdinance(apiClient, same[0], apiKey) }
   }
   for (const cited of regional.slice(0, 3)) {
@@ -109,18 +113,29 @@ async function findOrdinance(apiClient: LawApiClient, whole: string, regional: s
       const same = rows.filter((r) => nameKey(r.name) === key && here(r))
       return same.length ? same : rows.filter((r) => city && nameKey(r.name).endsWith(key) && here(r))
     }
-    const rows = await search(name)
+    const found = await search(name)
+    const rows = found.rows
     const hits = named(rows)
     const orgs = new Set(hits.map((r) => r.org))
     if (orgs.size > 1) return severalOrgs(orgs)
+    // 시·도까지 적은 이름은 한 곳뿐이라 찾았으면 됐다. 시·군·구만 적은 이름은 끝까지 봐야 한 곳인지 안다
+    if (!found.complete && (!hits.length || (!org && !PROVINCE_RE.test(first)))) return unsure(partialReason(found))
     if (hits.length) return { kind: "rule", rule: await loadOrdinance(apiClient, hits[0], apiKey) }
     // 인용한 낱말이 낱말째 든 이름, 그다음 짧은 이름("주차장 조례" → "주차장 설치 및 관리 조례", "주차장특별회계 …" 아님)
     const missing = (r: Row) => rest.filter((w) => !r.name.split(" ").includes(w)).length
     const near = rows.filter(here).sort((a, b) => missing(a) - missing(b) || a.name.length - b.name.length)[0]
     if (near) return miss(`자치법규 검색은 '${near.name}'(으)로만 매칭됨. 이름 확인 필요`)
     // "다시"·"연구" 같은 문장 낱말도 지자체 꼴이다. 그 이름의 지자체가 있을 때만 이 이름으로 본다
-    if (city && !(await search(first)).some(here)) continue
-    if (named(await search(name, "2")).length) return miss("현행 자치법규에는 없고 연혁에만 있음 (폐지되었거나 이름이 바뀜)")
+    if (city) {
+      const area = await search(first)
+      if (!area.rows.some(here)) {
+        if (!area.complete) return unsure(partialReason(area))
+        continue
+      }
+    }
+    const old = await search(name, "2")
+    if (named(old.rows).length) return unsure("현행 자치법규에는 없고 연혁에만 있음 (폐지되었거나 이름이 바뀜)")
+    if (!old.complete) return unsure(partialReason(old))
     return miss("법제처 자치법규에 해당 이름 없음 (이름 오탈자 또는 존재하지 않는 자치법규)", certain(cited))
   }
   return miss("지방자치단체와 조례 이름을 함께 적지 않아 어느 자치법규인지 정하지 못함")
@@ -145,15 +160,19 @@ async function loadOrdinance(apiClient: LawApiClient, row: Row, apiKey?: string)
   }
 }
 
-const adminRows = (xml: string): Row[] => parseSearchXML(xml, "AdmRulSearch", "admrul",
-  (c) => ({ id: extractTag(c, "행정규칙일련번호"), name: extractTag(c, "행정규칙명"), org: extractTag(c, "소관부처명") })).items
+const parseAdminRules = (xml: string) => parseSearchXML(xml, "AdmRulSearch", "admrul",
+  (c) => ({ id: extractTag(c, "행정규칙일련번호"), name: extractTag(c, "행정규칙명"), org: extractTag(c, "소관부처명") }))
 
 async function findAdminRule(apiClient: LawApiClient, names: string[], apiKey?: string): Promise<RuleLookup> {
+  let partial: RuleLookup | undefined
   for (const name of names.slice(0, 4)) {
-    const rows = adminRows(await apiClient.searchAdminRule({ query: name, display: 100, apiKey })).filter((r) => nameKey(r.name) === nameKey(name))
+    const all = await searchAllRows((page) => apiClient.searchAdminRule({ query: name, display: 100, page, apiKey }), parseAdminRules)
+    if (!all.complete) partial ??= unsure(partialReason(all))
+    const rows = all.rows.filter((r) => nameKey(r.name) === nameKey(name))
     if (!rows.length) continue
     const orgs = [...new Set(rows.map((r) => r.org))]
-    if (orgs.length > 1) return miss(`같은 이름의 행정규칙이 ${orgs.length}개 기관에 있어 정하지 못함 (${orgs.slice(0, 3).join(", ")})`)
+    if (orgs.length > 1) return unsure(`같은 이름의 행정규칙이 ${orgs.length}개 기관에 있어 정하지 못함 (${orgs.slice(0, 3).join(", ")})`)
+    if (!all.complete) return unsure(partialReason(all))
     // "인사규정"·"복무규정" 은 회사·공단의 내부 규정일 때가 많다
     if (/^[가-힣]{2,6}$/.test(rows[0].name)) return miss(`${orgs[0]}에 같은 이름의 행정규칙이 있으나 기관 내부 규정일 수 있어 확인하지 않음`)
     const doc = await loadAdminRuleDoc(apiClient, rows[0].id, apiKey)
@@ -176,7 +195,7 @@ async function findAdminRule(apiClient: LawApiClient, names: string[], apiKey?: 
       },
     }
   }
-  return miss("법령·행정규칙 검색에서 같은 이름을 찾지 못함 (기관 내부 규정은 법제처에 없음)")
+  return partial ?? miss("법령·행정규칙 검색에서 같은 이름을 찾지 못함 (기관 내부 규정은 법제처에 없음)")
 }
 
 /** 조회 실패는 못 정한 것으로 둔다. 예산 소진·취소는 올린다 */
@@ -185,7 +204,7 @@ export async function findRuleSafely(apiClient: LawApiClient, names: string[], q
     return await findRule(apiClient, names, quoted, apiKey)
   } catch (e) {
     rethrowIfFatal(e)
-    return miss(`자치법규·행정규칙 조회 실패: ${e instanceof Error ? e.message : String(e)}`)
+    return unsure(`자치법규·행정규칙 조회 실패: ${e instanceof Error ? e.message : String(e)}`)
   }
 }
 

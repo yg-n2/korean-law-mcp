@@ -44,9 +44,9 @@ describe("대비표 파일 저장 비활성 (N2 패치 11)", () => {
       outputPath: path.join(SRC, "..", "n2-should-not-exist.hwpx"),
     })
     const res = await amendmentTable(stub, input)
-    // 상류 4.15.75부터 저장이 꺼져 있으면 도구 목록에서 outputPath 와 안내를 뺀다(문구 패치는 은퇴)
+    // 상류 4.15.75부터 저장이 꺼져 있으면 도구 목록에서 outputPath 와 안내를 뺀다. 직접 넘겼을 때의 문구만 N2 것(팀원도 STDIO라 상류의 "로컬 실행에서만"은 틀린 안내)
     expect(amendmentFileOutputEnabled()).toBe(false)
-    expect(res.content[0].text).toContain("HWPX 파일 저장은")
+    expect(res.content[0].text).toContain("이 배포판은 대비표 파일 저장을 지원하지 않습니다")
     expect(res.content[0].text).not.toContain("HWPX 저장:")
   })
 })

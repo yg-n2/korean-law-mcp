@@ -134,7 +134,7 @@ export async function amendmentTable(apiClient: LawApiClient, input: AmendmentTa
 
     if (input.outputPath && articles.length) {
       if (!fileOutputEnabled) {
-        lines.push("", "HWPX 파일 저장은 로컬 실행(STDIO·CLI)에서만 됩니다. 위 표를 한글에 붙여 넣어 쓰세요.")
+        lines.push("", "이 배포판은 대비표 파일 저장을 지원하지 않습니다. 위 표를 한글에 붙여 넣어 쓰세요.")
       } else {
         const saved = await saveHwpx(input.outputPath, title, articles)
         lines.push("", `HWPX 저장: ${saved} (한양신명조 14pt · 줄 간격 180% · 법제업무편람 서식)`)

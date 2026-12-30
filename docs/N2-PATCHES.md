@@ -27,7 +27,8 @@ squash 재적용 이후 n2 의 기준점은 각 동기화 절에 적은 상류 �
 | 7 | 별표 정본(현행 본문) 응답 구조 검증 + 걸러진 항목 추적(무번호 별표 정본 링크·색인 링크 경고·확인 불가) | `lib/annex-canonical-n2.ts`(신규), ★`annex-canonical.ts`(import·매핑 분리·호출 2줄), ★`annex.ts`(N2 블록·목록 병합 1줄), ★`annex-history.ts`(0건 판정) | `annex-canonical-n2.test.ts`, `annex-n2-canonical.test.ts` | 미반영 |
 | 8·9 R7 | 재조회 안내 lawId 우선·MST 현행 보장 아님 | ★`law-text.ts` | `law-text.n2-retry-hint.test.ts` | 미반영 (상류 main 여전히 mst 우선, PR 후보) |
 | 10 | 0건 시 축약 전에 검색 범위 전환 (nts·ministry) | `tools/decision-search-fallback.ts`, ★`unified-decisions.ts` 디스패치·options 설명 | `decision-search-fallback.test.ts` | 미반영 (options 설명은 PR 후보) |
-| 11 | 대비표 HWPX 파일 저장 비활성 | ★`index.ts`(켜기 호출 제외 한 곳) | `n2-file-output-off.test.ts` | 불가 (상류 의도 기능) |
+| 11 | 대비표 HWPX 파일 저장 비활성 | ★`index.ts`(켜기 호출 제외 한 곳), ★`amendment-table.ts`(안내 문구 한 줄) | `n2-file-output-off.test.ts`, ★`amendment-table.test.ts` | 불가 (상류 의도 기능) |
+| 14 | 자치법규·행정규칙 인용 대조 — 덜 본 검색으로 없음·한 곳뿐이라 단정하지 않기 | `lib/rule-search-n2.ts`(신규), ★`lib/citation-rulebook.ts`, ★`tools/verify-citations.ts`(한 줄) | `verify-citations.n2-rule-lookup.test.ts`, ★`verify-citations.rules.test.ts`(가짜 응답에 page) | 미반영 (PR 후보) |
 | 12 | MST 단독 조회 공포본 → 시행 판, 현행 조회 판 안내(반영 개정·현행 여부·시행 전 개정) | `lib/law-text-slice-n2.ts`·`lib/law-currency-n2.ts`(신규), ★`api-client.ts`(3곳), ★`law-text.ts`(1블록) | `law-text-slice-n2.test.ts` | 미반영 (★상류 보고 후보) |
 | 13 | 국세 기본통칙·세법집행기준 조회(domain=`tax_rule`) | `tools/tax-basic-rules-n2.ts`·`tax-practice-standards-n2.ts`(신규), ★`unified-decisions.ts` 도메인 표·설명 | `tax-basic-rules-n2.test.ts` | 미반영 (PR 후보) |
 | 시험 | 상류 시험 Windows 수정 (`HOME`과 함께 `USERPROFILE`) | ★`amendment-table.test.ts` | — | 미반영 (PR 후보) |
@@ -444,6 +445,9 @@ squash 재적용 이후 n2 의 기준점은 각 동기화 절에 적은 상류 �
 - **패치 4 은퇴**: 상류가 자치법규·행정규칙 인용을 본문(조·항·호)까지 대조한다. 우리 것은 이름만 봤다. 달라지는 점: 없는 고시·훈령을 종전에는 ✗ 로 냈으나 상류는
   기관 내부 규정일 수 있어 ⚠(확인하지 못함)로 둔다. 조회 장애를 "없음"으로 단정하지 않는 규칙은 감시 시험으로 고정
 - **패치 11 축소**: 저장이 꺼져 있으면 상류가 도구 목록·설명에서 `outputPath` 와 저장 안내를 스스로 뺀다. 문구 패치 4곳을 되돌리고 `index.ts` 의 켜기 호출 제외만 남김
+- **패치 14 신규(12-30, 게시 전 검토)**: 상류의 새 인용 대조가 ① 행정규칙 조회 장애·여러 기관 동명을 "…에 관한 규정" 이면 ✗(없는 인용)로 덮고 ② HTTP 200 장애 XML 을 0건으로 읽고
+  ③ 첫 100건만 보고 기관이 하나라고 정했다("위임전결규정" 226건, "주차장 조례" 845건 실측). 이제 세 쪽(300건)까지 보고, 못 본 것이 남거나 조회가 실패하면 ⚠. 정상 0건은 종전대로 ✗
+- 남긴 것(다음 판): 낫표 없는 고시·지침·기준 이름 추출, 폐지된 행정규칙의 연혁 확인 — 종전 패치 4에는 있었고 지금은 ⚠(확인하지 못함)로 끝난다
 - 새 환경변수(`LAW_UPSTREAM_RPM`·`LAW_RESPONSE_CACHE_MB`)는 기본 꺼짐 — 팀 배포는 쓰지 않는다
 - 되돌리기: `n2-backup-20261228`(4.15.61 + 패치 13)
 

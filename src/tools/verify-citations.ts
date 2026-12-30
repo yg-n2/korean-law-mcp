@@ -615,6 +615,8 @@ async function resolveCitedName(
   if (!rule) return r
   // 낱말이 흩어져 맞은 법령("취업규칙" → "유해ㆍ위험작업의 취업 제한에 관한 규칙")은 가까운 이름이 아니다
   if (r.kind === "loose_only") return nameKey(r.fallback.lawName).includes(nameKey(names[names.length - 1])) ? r : rule
+  // N2 패치 14: 조회 실패, 여러 기관, 끝까지 못 본 검색은 없는 법령(✗)으로 덮지 않는다
+  if (rule.unsure) return rule
   // "…에 관한 규칙" 처럼 부령·대통령령 꼴 이름이 어디에도 없으면 없는 법령이다. "취업규칙"·"○○공단 인사규정" 은 기관 내부 규정이라 단정하지 않는다
   return /에\s*관한\s*(?:규칙|규정)$/.test(lawName) ? r : rule
 }
